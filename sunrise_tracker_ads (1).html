@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Google AdSense: Auto ads（サイト審査・承認後に配信） -->
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9602915683478651" crossorigin="anonymous"></script>
+<title>蜜柑会｜サンライズ位置情報</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--ink:#2b2020;--red:#a62e26;--cream:#f5e8cf;--paper:#fff8e9;--gold:#d7a84b;--muted:#75685b}
+*{box-sizing:border-box}body{margin:0;background:var(--cream);color:var(--ink);font-family:"Yu Gothic",Meiryo,sans-serif}
+header{background:var(--red);color:#fff4df;padding:14px 16px;border-bottom:5px solid var(--gold)}
+.brand{font-size:12px;letter-spacing:.18em}.title{font-family:Georgia,serif;font-size:26px;margin:4px 0}.sub{font-size:12px;opacity:.9}
+main{max-width:1100px;margin:auto;padding:12px}
+.panel{background:var(--paper);border:1px solid #cbb995;box-shadow:3px 3px 0 #d3c2a1;padding:12px;margin-bottom:12px}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input{font:inherit;border:1px solid #9e8061;background:#fff9ed;color:var(--ink);padding:8px;border-radius:2px}
+button{cursor:pointer}button.active{background:var(--red);color:white}
+#map{height:58vh;min-height:360px;border:2px solid #8d6a49;background:#fff;background-image:linear-gradient(to right,rgba(120,120,120,.07) 1px,transparent 1px),linear-gradient(to bottom,rgba(120,120,120,.07) 1px,transparent 1px);background-size:48px 48px}
+.status{font-size:13px;line-height:1.6;margin-top:8px;color:var(--muted)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-top:10px}
+.train{border:1px solid #cbb995;padding:10px;background:#fffdf6}.train h3{margin:0 0 6px;font-size:17px}.big{font-size:23px;font-weight:bold;color:var(--red)}
+.small{font-size:12px;color:var(--muted);line-height:1.6}
+#stations{max-height:320px;overflow:auto;margin-top:8px}
+.station{display:grid;grid-template-columns:1fr auto;gap:8px;padding:7px;border-bottom:1px dotted #c8b99d;font-size:13px}
+.station button{padding:4px 8px;font-size:12px}
+.notice{font-size:12px;line-height:1.7;color:#6e5944}
+footer{text-align:center;padding:18px;font-size:11px;color:#796b5b}
+.leaflet-popup-content{font-size:13px}
+@media(max-width:600px){#map{height:52vh;min-height:320px}.title{font-size:22px}}
+</style>
+</head>
+<body>
+<header><div class="brand">蜜柑会 PRESS / TRANSPORT LAB</div><div class="title">寝台特急 サンライズ位置情報</div><div class="sub">SUNRISE EXPRESS TRACKER — β版 v0.8</div></header>
+<main>
+<section class="panel">
+ <div class="controls">
+  <button id="all" class="active">瀬戸・出雲</button><button id="seto">サンライズ瀬戸</button><button id="izumo">サンライズ出雲</button>
+  <label>表示時刻 <input id="clock" type="datetime-local"></label><button id="now">現在時刻</button>
+ </div>
+ <div class="status" id="status">地図を準備しています。</div>
+</section>
+<div id="map"></div>
+<section class="panel">
+ <div class="controls"><strong>運転状況・推定位置</strong><span class="small">時刻を変更すると位置も連動します。</span></div>
+ <div class="cards" id="cards"></div>
+</section>
+<section class="panel">
+ <strong>駅ごとの時刻</strong><div class="small">公式停車時刻は「停車」、それ以外は線路距離と時刻アンカーから求めた「推定」です。</div>
+ <div id="stations"></div>
+</section>
+<section class="panel notice">
+ <strong>このページについて</strong><br>
+・停車時刻はJR各社の時刻表を基準にしています。途中駅の時刻は公式発表ではなく推定値です。<br>
+・背景は白地図です。背景タイルを読み込まず、必要な鉄道路線だけを描画します。<br>
+・線路形状はOpenStreetMapの鉄道路線データ由来です。駅間を単純な直線で結ぶ方式ではありません。線路データは同梱のrailways.jsonから読み込みます。閲覧時に外部の線路APIへ接続しません。<br>
+・これは非公式のファン向け試作です。安全・運行判断には使用しないでください。
+</section>
+</main><footer>蜜柑会 — 旅情を、地図の上にも。<br>線路データ © OpenStreetMap contributors</footer>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map=L.map('map',{preferCanvas:true,zoomControl:true}).setView([35.2,136.8],6);
+// 背景タイルは使用しない。必要な鉄道路線だけを上に描画する白地図方式。
+map.getContainer().style.background='#fff';
+L.control.attribution({prefix:false}).addTo(map);
+L.control.scale({metric:true,imperial:false}).addTo(map);
+const railLayer=L.layerGroup().addTo(map), markerLayer=L.layerGroup().addTo(map);
+const colors={seto:'#c43b2f',izumo:'#315b8a'};
+const fmt=t=>{if(t==null)return'—';let d=new Date(t);return d.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',hour12:false})};
+// 時刻アンカーは「運転日」の相対日付で保持する。昼12時を境に前夜発／当夜発を切り替える。
+const dt=(day,h,m)=>({day,h,m});
+function serviceBaseDate(reference){
+ const d=new Date(reference||document.getElementById('clock').value||Date.now());
+ if(d.getHours()<12)d.setDate(d.getDate()-1);
+ d.setHours(0,0,0,0);return d;
+}
+function resolveAnchor(anchor,reference){
+ const base=serviceBaseDate(reference);
+ return new Date(base.getFullYear(),base.getMonth(),base.getDate()+(anchor.day-12),anchor.h,anchor.m);
+}
+/* 時刻アンカーは2026年12月時刻表を基準。日付は運転日をまたぐ表現用の仮日付。 */
+const common=[
+ ['東京',35.6812,139.7671,dt(12,21,26),1],['品川',35.6285,139.7387,null,0],['川崎',35.5313,139.6969,null,0],['横浜',35.4658,139.6223,dt(12,21,52),1],
+ ['戸塚',35.4005,139.5343,null,0],['大船',35.3542,139.5310,null,0],['藤沢',35.3390,139.4870,null,0],['平塚',35.3275,139.3490,null,0],['小田原',35.2564,139.1550,null,0],['熱海',35.1032,139.0773,dt(12,22,57),1],
+ ['三島',35.1184,138.9110,null,0],['沼津',35.1023,138.8590,dt(12,23,16),1],['富士',35.1613,138.6760,dt(12,23,32),1],['清水',35.0210,138.4890,null,0],['静岡',34.9717,138.3889,dt(12,23,59),1],
+ ['掛川',34.7690,138.0140,null,0],['浜松',34.7037,137.7340,dt(13,0,54),1],['豊橋',34.7628,137.3810,null,0],['名古屋',35.1709,136.8815,null,0],['岐阜',35.4087,136.7560,null,0],
+ ['米原',35.3140,136.2900,null,0],['京都',34.9858,135.7588,null,0],['大阪',34.7025,135.4959,null,0],['三ノ宮',34.6943,135.1955,null,0],['姫路',34.8270,134.6900,dt(13,5,26),1],['岡山',34.6663,133.9185,dt(13,6,27),1]
+];
+const setoBranch=[['児島',34.4600,133.8050,dt(13,6,53),1],['坂出',34.3150,133.8570,dt(13,7,10),1],['高松',34.3500,134.0460,dt(13,7,27),1]];
+const izumoBranch=[['倉敷',34.6010,133.7720,dt(13,6,47),1],['備中高梁',34.7910,133.6170,dt(13,7,14),1],['新見',34.9770,133.4670,dt(13,7,44),1],['伯耆大山',35.4300,133.3600,null,0],['米子',35.4280,133.3310,dt(13,9,8),1],['安来',35.4310,133.2510,dt(13,9,17),1],['松江',35.4640,133.0500,dt(13,9,34),1],['宍道',35.3910,132.9050,dt(13,9,48),1],['出雲市',35.3600,132.7560,dt(13,10,0),1]];
+let mode='all', routeData={seto:null,izumo:null}, busy=false;
+function clone(a){return a.map(x=>[...x])}
+function allStations(kind){return [...clone(common),...(kind==='seto'?clone(setoBranch):clone(izumoBranch))]}
+function bbox(a,b){let pad=.13;return [Math.min(a[1],b[1])-pad,Math.min(a[2],b[2])-pad,Math.max(a[1],b[1])+pad,Math.max(a[2],b[2])+pad]}
+// 線路形状は同梱の railways.json から読み込む。閲覧時にOverpass APIへは接続しない。
+async function loadRailways(){
+ const response=await fetch('./railways.json',{cache:'no-store'});
+ if(!response.ok)throw new Error(`railways.jsonを読み込めません（HTTP ${response.status}）`);
+ const data=await response.json();
+ if(!data||!Array.isArray(data.seto)||!Array.isArray(data.izumo))throw new Error('railways.jsonの形式が正しくありません');
+ return data;
+}
+
+async function mapLimit(items,limit,fn){const out=new Array(items.length);let next=0;async function worker(){while(true){const i=next++;if(i>=items.length)return;out[i]=await fn(items[i],i);}}await Promise.all(Array.from({length:Math.min(limit,items.length)},worker));return out;}
+async function buildRoute(kind,railways){
+ const pts=allStations(kind),segments=railways[kind];
+ if(!Array.isArray(segments)||segments.length!==pts.length-1)throw new Error(`${kind==='seto'?'瀬戸':'出雲'}の線路データが不足しています（必要区間数：${pts.length-1}）`);
+ for(let i=0;i<segments.length;i++){
+  const seg=segments[i];
+  if(!Array.isArray(seg)||seg.length<2||seg.some(p=>!Array.isArray(p)||p.length<2||!Number.isFinite(p[0])||!Number.isFinite(p[1])))throw new Error(`${pts[i][0]}〜${pts[i+1][0]}の線路データが不正です`);
+ }
+ const coords=[];segments.forEach((segment,i)=>coords.push(...(i?segment.slice(1):segment)));
+ const segLengths=segments.map(seg=>{let z=0;for(let j=1;j<seg.length;j++)z+=Math.hypot((seg[j][0]-seg[j-1][0])*111,(seg[j][1]-seg[j-1][1])*91);return z;});
+ return {pts,coords,segments,segLengths};
+}
+function timeFor(route,i,reference){
+ const pts=route.pts,ref=reference||new Date(document.getElementById('clock').value||Date.now());
+ if(pts[i][3])return resolveAnchor(pts[i][3],ref);
+ let l=i-1,r=i;while(l>=0&&!pts[l][3])l--;while(r<pts.length&&!pts[r][3])r++;
+ if(l<0||r>=pts.length)return null;
+ const left=resolveAnchor(pts[l][3],ref),right=resolveAnchor(pts[r][3],ref);
+ let total=0,part=0;for(let k=l;k<r;k++){const d=route.segLengths[k]||1;total+=d;if(k<i)part+=d;}
+ return new Date(left.getTime()+(right.getTime()-left.getTime())*part/total);
+}
+function interpolateSegment(coords,f){if(!coords.length)return null;let cum=[0],sum=0;for(let i=1;i<coords.length;i++){sum+=Math.hypot((coords[i][0]-coords[i-1][0])*111,(coords[i][1]-coords[i-1][1])*91);cum.push(sum);}let target=sum*Math.max(0,Math.min(1,f)),i=1;while(i<cum.length&&cum[i]<target)i++;if(i>=coords.length)return coords.at(-1);let q=(target-cum[i-1])/(cum[i]-cum[i-1]||1);return [coords[i-1][0]+(coords[i][0]-coords[i-1][0])*q,coords[i-1][1]+(coords[i][1]-coords[i-1][1])*q];}
+function positionAt(route,now){let {pts,segments}=route,ts=pts.map((_,i)=>timeFor(route,i,now));let idx=-1;for(let i=0;i<ts.length-1;i++)if(ts[i]&&ts[i+1]&&now>=ts[i]&&now<=ts[i+1]){idx=i;break;}if(idx<0)return {state:now<ts[0]?'発車前':'運転時間外',pos:null,pts,ts};let a=ts[idx],b=ts[idx+1],f=(now-a)/(b-a);let pos=interpolateSegment(segments[idx],f);return {state:'走行中',pos,pts,ts,next:pts[idx+1][0],nextTime:b,prev:pts[idx][0]};}
+const routeLayers={seto:L.layerGroup(),izumo:L.layerGroup()};
+let mapBounds=[];
+function drawStaticRoutes(){
+ mapBounds=[];
+ for(const kind of ['seto','izumo']){
+  const r=routeData[kind],layer=routeLayers[kind];layer.clearLayers();
+  L.polyline(r.coords,{color:colors[kind],weight:4,opacity:.82}).addTo(layer);
+  r.pts.forEach((p,i)=>L.circleMarker([p[1],p[2]],{radius:p[4]?4:2,color:colors[kind],fillColor:'#fff8e9',fillOpacity:1,weight:1}).bindPopup(()=>`${p[0]}<br>${p[4]?'公式停車時刻':'推定通過'}：${fmt(timeFor(r,i,new Date(document.getElementById('clock').value||Date.now())))}`).addTo(layer));
+  mapBounds.push(...r.pts.map(p=>[p[1],p[2]]));
+ }
+ applyRouteVisibility();if(mapBounds.length)map.fitBounds(mapBounds,{padding:[20,20]});
+}
+function applyRouteVisibility(){
+ for(const kind of ['seto','izumo']){
+  const visible=mode==='all'||mode===kind;
+  if(visible&&!map.hasLayer(routeLayers[kind]))routeLayers[kind].addTo(map);
+  if(!visible&&map.hasLayer(routeLayers[kind]))map.removeLayer(routeLayers[kind]);
+ }
+}
+function render(){
+ markerLayer.clearLayers();
+ const now=new Date(document.getElementById('clock').value||Date.now());
+ const kinds=mode==='all'?['seto','izumo']:[mode];
+ document.getElementById('cards').innerHTML='';document.getElementById('stations').innerHTML='';
+ for(const kind of kinds){
+  const r=routeData[kind];if(!r)continue;const info=positionAt(r,now);
+  if(info.pos)L.marker(info.pos).addTo(markerLayer).bindPopup(`${kind==='seto'?'サンライズ瀬戸':'サンライズ出雲'}<br>${info.state}<br>${info.prev} → ${info.next}`);
+  const card=document.createElement('div');card.className='train';
+  card.innerHTML=`<h3>${kind==='seto'?'サンライズ瀬戸':'サンライズ出雲'}</h3><div class="big">${info.state}</div><div>${info.pos?`${info.prev} → ${info.next}`:'運転時間外'}</div><div class="small">次駅：${info.next||'—'}　推定時刻：${fmt(info.nextTime)}</div>`;
+  document.getElementById('cards').appendChild(card);
+  const heading=document.createElement('h4');heading.textContent=kind==='seto'?'サンライズ瀬戸':'サンライズ出雲';document.getElementById('stations').appendChild(heading);
+  r.pts.forEach((p,i)=>{const row=document.createElement('div');row.className='station';row.innerHTML=`<span>${p[0]} <span class="small">${p[4]?'公式停車':'推定通過'}</span></span><b>${fmt(timeFor(r,i,now))}</b>`;row.onclick=()=>map.setView([p[1],p[2]],11);document.getElementById('stations').appendChild(row);});
+ }
+}
+function setMode(m){mode=m;['all','seto','izumo'].forEach(id=>document.getElementById(id).classList.toggle('active',id===m));applyRouteVisibility();if(routeData.seto&&routeData.izumo)render();}
+document.getElementById('all').onclick=()=>setMode('all');document.getElementById('seto').onclick=()=>setMode('seto');document.getElementById('izumo').onclick=()=>setMode('izumo');
+document.getElementById('clock').onchange=render;document.getElementById('now').onclick=()=>{let d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('clock').value=d.toISOString().slice(0,16);render();};
+(async()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());document.getElementById('clock').value=d.toISOString().slice(0,16);try{document.getElementById('status').textContent='保存済みの線路データを読み込んでいます……';const railways=await loadRailways();[routeData.seto,routeData.izumo]=await Promise.all([buildRoute('seto',railways),buildRoute('izumo',railways)]);drawStaticRoutes();document.getElementById('status').textContent='読み込み完了。線路形状は同梱JSON、位置は時刻表からの推定です。';render();}catch(e){document.getElementById('status').textContent='読み込みエラー：'+e.message+'。railways.jsonをサイトと同じ階層に配置してください。';console.error(e);}})();
+</script></body></html>
